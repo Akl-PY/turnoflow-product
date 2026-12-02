@@ -211,39 +211,7 @@ export class IntegrationsService {
   }
 
   async resolveActiveEvolutionInstance(organizationId: string): Promise<string> {
-    const preferred = `tf_${organizationId.replace(/-/g, '').substring(0, 12)}`;
-    const rawUrl = process.env.EVOLUTION_API_URL || '';
-    const rawKey = process.env.EVOLUTION_API_KEY || '';
-    const evolutionUrl = rawUrl.trim().replace(/\/$/, '');
-    const evolutionKey = rawKey.trim().replace(/^['"]|['"]$/g, '');
-
-    if (!evolutionUrl || !evolutionKey) return preferred;
-
-    try {
-      const instRes = await axios.get(`${evolutionUrl}/instance/fetchInstances`, {
-        headers: { apikey: evolutionKey, Authorization: `Bearer ${evolutionKey}` },
-        timeout: 3500
-      });
-      const instList = Array.isArray(instRes.data) ? instRes.data : [instRes.data];
-      const exact = instList.find(
-        (i: any) =>
-          (i?.name === preferred || i?.instanceName === preferred || i?.instance?.instanceName === preferred) &&
-          (i?.connectionStatus === 'open' || i?.state === 'open' || i?.instance?.state === 'open')
-      );
-      if (exact) return preferred;
-
-      const anyOpenTf = instList.find((i: any) => {
-        const name = i?.name || i?.instanceName || i?.instance?.instanceName || '';
-        const status = i?.connectionStatus || i?.state || i?.instance?.state || '';
-        return name.startsWith('tf_') && status === 'open';
-      });
-      if (anyOpenTf) {
-        return anyOpenTf.name || anyOpenTf.instanceName || anyOpenTf.instance?.instanceName || preferred;
-      }
-    } catch {
-      // Fallback al nombre preferido
-    }
-    return preferred;
+    return `tf_${organizationId.replace(/-/g, '').substring(0, 12)}`;
   }
 
   async fetchEvolutionRecentMessages(organizationId: string): Promise<

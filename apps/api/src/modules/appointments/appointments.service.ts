@@ -157,16 +157,10 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
   }
 
   async findAll(organizationId: string): Promise<Appointment[]> {
-    let list = await this.appointmentRepo.find({
+    return this.appointmentRepo.find({
       where: { organizationId },
       order: { startTime: 'ASC' }
     });
-    if (list.length === 0) {
-      list = await this.appointmentRepo.find({
-        order: { startTime: 'ASC' }
-      });
-    }
-    return list;
   }
 
   async checkSlot(organizationId: string, serviceId: string, startTimeIso: string): Promise<{

@@ -795,19 +795,17 @@ El cliente *${params.senderName || 'Desconocido'}* (${params.senderPhone}) neces
         where: { organizationId: effectiveOrgId },
         order: { updatedAt: 'DESC' }
       });
-    }
-
-    // Fallback: si hubo cambio de UUID de organización en redeploy pero hay conversaciones en la base
-    if (list.length === 0) {
+    } else {
       list = await this.conversationRepo.find({
         order: { updatedAt: 'DESC' }
       });
     }
 
-    // Si aún está vacío (ej. tras redeploy de contenedor efímero), sincronizar historial reciente desde Evolution API
-    if (list.length === 0 && this.integrationsService) {
+    // Si aún está vacío para esta organización, sincronizar historial reciente de SU propia instancia Evolution API
+    if (list.length === 0 && this.integrationsService && effectiveOrgId && effectiveOrgId !== 'default-org-id') {
       await this.syncRecentChatsFromEvolution(effectiveOrgId);
       list = await this.conversationRepo.find({
+        where: { organizationId: effectiveOrgId },
         order: { updatedAt: 'DESC' }
       });
     }
