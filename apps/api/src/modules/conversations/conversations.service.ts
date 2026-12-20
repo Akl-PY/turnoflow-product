@@ -531,6 +531,52 @@ El cliente *${params.senderName || 'Desconocido'}* (${params.senderPhone}) neces
     return defaults;
   }
 
+  /**
+   * Determina si el bot debe permanecer en silencio para una organización y teléfono dados
+   * (bot apagado globalmente, contacto excluido o chat en pausa humana < 24h).
+   */
+  async isBotSilencedForPhone(organizationId: string, senderPhone: string): Promise<boolean> {
+    const orgId = await this.resolveEffectiveOrgId(organizationId);
+    const autoSettings = await this.getAutomationFlags(orgId);
+    if (!autoSettings.autoReply247) {
+      return true;
+    }
+
+    if (await this.isPhoneExcluded(orgId, senderPhone)) {
+      return true;
+    }
+
+    const conversation = await this.findByPhone(orgId, senderPhone);
+    if (!conversation) {
+      return false;
+    }
+
+    if ((conversation.assignedAgent as any) === 'EXCLUDED_PERMANENT') {
+      return true;
+    }
+
+    if (conversation.status === ConversationStatus.HUMAN_TAKEOVER) {
+      const lastHumanMsg = await this.messageRepo.findOne({
+        where: {
+          conversationId: conversation.id,
+          sender: MessageSender.HUMAN_AGENT
+        },
+        order: { createdAt: 'DESC' }
+      });
+
+      const lastInterventionTime = lastHumanMsg
+        ? new Date(lastHumanMsg.createdAt).getTime()
+        : (conversation.updatedAt ? new Date(conversation.updatedAt).getTime() : Date.now());
+
+      const hoursSinceHandoff = (Date.now() - lastInterventionTime) / (1000 * 60 * 60);
+      if (hoursSinceHandoff < 24) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   async updateControlFlags(
     organizationId: string,
     flags: { autoReply247?: boolean; externalWebhookEnabled?: boolean }

@@ -250,9 +250,12 @@ export class ConversationsController {
     }
 
     const autoFlags = await this.conversationsService.getAutomationFlags(resolvedOrgId);
+    const botSilenced =
+      !autoFlags.autoReply247 ||
+      (!key.fromMe && (await this.conversationsService.isBotSilencedForPhone(resolvedOrgId, senderPhone)));
 
     // Transcripción Real de Notas de Voz / Audios con Gemini Multimodal
-    if (isAudio && !key.fromMe && this.aiService) {
+    if (isAudio && !key.fromMe && !botSilenced && this.aiService) {
       const audioMime = message.audioMessage?.mimetype || 'audio/ogg';
       let audioBase64 = data.base64 || data.message?.base64 || body.base64 || null;
       if (!audioBase64 && instanceFromWebhook && (key.id || data.id)) {
@@ -270,7 +273,7 @@ export class ConversationsController {
     }
 
     // Lectura Multimodal de Imágenes y Comprobantes de Pago por WhatsApp
-    if (isImage && !key.fromMe && autoFlags.visionReceipts) {
+    if (isImage && !key.fromMe && !botSilenced && autoFlags.visionReceipts) {
       const captionText = message.imageMessage?.caption || '';
       const imageMime = message.imageMessage?.mimetype || 'image/jpeg';
       let imageBase64 = data.base64 || data.message?.base64 || body.base64 || null;
@@ -416,7 +419,7 @@ export class ConversationsController {
     }
 
     // Regla de Audios: < 15 segundos se transcriben y se responden; >= 15 segundos se delegan a atención humana
-    if (isAudio && !key.fromMe) {
+    if (isAudio && !key.fromMe && !botSilenced) {
       if (audioSeconds >= 15 || !autoFlags.visionReceipts) {
         this.logger.log(
           `[AUDIO LARGO >= 15s] Nota de voz de ${audioSeconds}s recibida de ${senderPhone}. Delegando a atención humana...`
@@ -691,25 +694,17 @@ export class ConversationsController {
       return { status: 'ignored_group_message' };
     }
 
-    if (message.type === 'audio') {
-      const audioSeconds = message.audio?.duration || 0;
-      if (audioSeconds >= 15) {
-        this.logger.log(
-          `[META AUDIO LARGO >= 15s] Nota de voz de ${audioSeconds}s recibida de ${senderPhone}. Delegando a atención humana...`
-        );
-        const replyText =
-          '¡Hola! He recibido tu mensaje de audio 🎙️. Como es una consulta detallada de más de 15 segundos, la derivé directamente a nuestro equipo para que un asesor la escuche con atención y te responda en breve.';
+    const metadata = changes?.value?.metadata;
+    const incomingPhoneNumberId = metadata?.phone_number_id;
 
-        await this.conversationsService.recordHumanIntervention(
-          'default-org-id',
-          senderPhone,
-          `[Nota de voz recibida - ${audioSeconds}s]`
-        );
-
-        const creds = await this.resolveWhatsAppCredentials();
-        await this.integrationsService.sendWhatsAppMessage(senderPhone, replyText, creds);
-        return { status: 'long_audio_delegated_to_human', seconds: audioSeconds };
-      }
+    const longAudioResult = await this.tryDelegateMetaLongAudio(
+      organizationId,
+      senderPhone,
+      message,
+      incomingPhoneNumberId
+    );
+    if (longAudioResult) {
+      return longAudioResult;
     }
 
     const senderName = contact?.profile?.name || 'Cliente';
@@ -719,9 +714,6 @@ export class ConversationsController {
         : message.type === 'audio'
         ? '[Nota de voz / Audio breve]'
         : '[Mensaje multimedia]';
-
-    const metadata = changes?.value?.metadata;
-    const incomingPhoneNumberId = metadata?.phone_number_id;
 
     const result = await this.conversationsService.handleIncomingMessage({
       channel: 'whatsapp',
@@ -797,25 +789,17 @@ export class ConversationsController {
       return { status: 'ignored_group_message' };
     }
 
-    if (message.type === 'audio') {
-      const audioSeconds = message.audio?.duration || 0;
-      if (audioSeconds >= 15) {
-        this.logger.log(
-          `[META AUDIO LARGO >= 15s] Nota de voz de ${audioSeconds}s recibida de ${senderPhone}. Delegando a atención humana...`
-        );
-        const replyText =
-          '¡Hola! He recibido tu mensaje de audio 🎙️. Como es una consulta detallada de más de 15 segundos, la derivé directamente a nuestro equipo para que un asesor la escuche con atención y te responda en breve.';
+    const metadata = changes?.value?.metadata;
+    const incomingPhoneNumberId = metadata?.phone_number_id;
 
-        await this.conversationsService.recordHumanIntervention(
-          'default-org-id',
-          senderPhone,
-          `[Nota de voz recibida - ${audioSeconds}s]`
-        );
-
-        const creds = await this.resolveWhatsAppCredentials();
-        await this.integrationsService.sendWhatsAppMessage(senderPhone, replyText, creds);
-        return { status: 'long_audio_delegated_to_human', seconds: audioSeconds };
-      }
+    const longAudioResult = await this.tryDelegateMetaLongAudio(
+      'default-org-id',
+      senderPhone,
+      message,
+      incomingPhoneNumberId
+    );
+    if (longAudioResult) {
+      return longAudioResult;
     }
 
     const senderName = contact?.profile?.name || 'Cliente';
@@ -825,8 +809,6 @@ export class ConversationsController {
         : message.type === 'audio'
         ? '[Nota de voz / Audio breve]'
         : '[Mensaje multimedia]';
-    const metadata = changes?.value?.metadata;
-    const incomingPhoneNumberId = metadata?.phone_number_id;
 
     const result = await this.conversationsService.handleIncomingMessage({
       channel: 'whatsapp',
@@ -1054,5 +1036,43 @@ export class ConversationsController {
     }
 
     return { success: true, message: saved };
+  }
+
+  /**
+   * Delega audios largos (>= 15s) de WhatsApp Cloud API solo si el bot no está silenciado.
+   */
+  private async tryDelegateMetaLongAudio(
+    organizationId: string,
+    senderPhone: string,
+    message: any,
+    incomingPhoneNumberId?: string
+  ) {
+    if (message?.type !== 'audio') return null;
+    const audioSeconds = message.audio?.duration || 0;
+    if (audioSeconds < 15) return null;
+
+    if (await this.conversationsService.isBotSilencedForPhone(organizationId, senderPhone)) {
+      return null;
+    }
+
+    this.logger.log(
+      `[META AUDIO LARGO >= 15s] Nota de voz de ${audioSeconds}s recibida de ${senderPhone}. Delegando a atención humana...`
+    );
+    const replyText =
+      '¡Hola! He recibido tu mensaje de audio 🎙️. Como es una consulta detallada de más de 15 segundos, la derivé directamente a nuestro equipo para que un asesor la escuche con atención y te responda en breve.';
+
+    await this.conversationsService.recordHumanIntervention(
+      organizationId,
+      senderPhone,
+      `[Nota de voz recibida - ${audioSeconds}s]`
+    );
+
+    const creds = await this.resolveWhatsAppCredentials(organizationId);
+    const targetPhoneId = incomingPhoneNumberId || creds.phoneNumberId;
+    await this.integrationsService.sendWhatsAppMessage(senderPhone, replyText, {
+      phoneNumberId: targetPhoneId,
+      accessToken: creds.accessToken
+    });
+    return { status: 'long_audio_delegated_to_human', seconds: audioSeconds };
   }
 }
